@@ -500,8 +500,14 @@ def run(
     save_screenshots: Optional[bool] = typer.Option(
         None, "--save-frames/--no-save-frames", help="Save annotated frames to runs/<session>/frames/."
     ),
+    gemini: bool = typer.Option(
+        False, "--gemini", help="Use Gemini 4 Hydrogen API instead of the default Local CV + Solver bot."
+    ),
+    deck: Optional[str] = typer.Option(
+        None, "--deck", help="Optional deck name substring to verify/select (Local CV mode)."
+    ),
 ) -> None:
-    """Start the continuous Plants vs. Zombies Heroes ranked online bot."""
+    """Start the continuous Plants vs. Zombies Heroes ranked online bot (Local CV + Solver by default)."""
     cfg = _load_or_exit(
         config,
         overrides=_build_overrides(
@@ -519,6 +525,17 @@ def run(
     )
 
     device = create_device(cfg.device)
+    if not gemini:
+        bot = LocalPvzhBot(
+            cfg,
+            device,
+            console=console,
+            preferred_side=cfg.gameplay.preferred_side,
+            target_deck=deck,
+        )
+        bot.run()
+        return
+
     agent = HydrogenPvzhAgent(cfg)
     runner = RankedBotRunner(cfg, device, agent, console=console)
     stats = runner.run()

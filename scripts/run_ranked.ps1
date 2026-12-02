@@ -21,6 +21,7 @@ param(
     [ValidateSet("", "low", "medium", "high", "xhigh")]
     [string]$ThinkingLevel = "",
     [switch]$DryRun,
+    [switch]$Gemini,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs
 )
@@ -44,9 +45,10 @@ try {
     if ($MaxMatches -ge 0) { $ArgsList += @("--max-matches", $MaxMatches.ToString()) }
     if ($ThinkingLevel) { $ArgsList += @("--thinking-level", $ThinkingLevel) }
     if ($DryRun) { $ArgsList += "--dry-run" }
+    if ($Gemini) { $ArgsList += "--gemini" }
     if ($ExtraArgs) { $ArgsList += $ExtraArgs }
 
-    Write-Host "Starting PvZ Heroes Ranked Bot (Hydrogen Medium)..." -ForegroundColor Cyan
+    Write-Host "Starting PvZ Heroes Ranked Bot (Local CV + Solver default; pass -Gemini for API mode)..." -ForegroundColor Cyan
     & $BotExe @ArgsList
     exit $LASTEXITCODE
 } finally {
