@@ -493,9 +493,12 @@ class TacticalSolver:
                 elif lane.plants:
                     score += 16.0  # Freeze + friendly trade is strong
 
-            elif spec.draw_cards >= 2 and has_playable_unit:
-                # Develop board before drawing with Flourish unless no unit plays exist
-                score -= 20.0
+            elif spec.draw_cards > 0:
+                if has_playable_unit:
+                    # Develop board before drawing unless no unit plays exist
+                    score -= 20.0
+                else:
+                    score += 12.0 * spec.draw_cards
 
         return score
 
@@ -631,3 +634,156 @@ class TacticalSolver:
             y1=758,
             reason="No positive-EV plays left -> End Turn",
         )
+
+    def choose_superpower_block_action(
+        self,
+        obs: GameObservation,
+        spec: CardSpec,
+    ) -> PlannedAction:
+        """Decide whether to PLAY (drag to board/target) or KEEP (drag to hand) a blocked Superpower."""
+        card_x, card_y = 500, 520
+        keep_action = PlannedAction(
+            kind="DRAG",
+            x1=card_x,
+            y1=card_y,
+            x2=500,
+            y2=885,
+            reason=f"Keep Superpower '{spec.name}' (drag to hand)",
+        )
+
+        p_hp = obs.player_hp if obs.player_hp is not None else 20
+        opp_hp = obs.opponent_hp if obs.opponent_hp is not None else 20
+        baseline = simulate_combat(
+            _clone_sim_lanes(obs.lanes),
+            player_hp=p_hp,
+            opponent_hp=opp_hp,
+            opponent_blocks_remaining=obs.opponent_blocks_remaining,
+            opponent_block_segments=obs.opponent_block_segments,
+        )
+
+        if spec.target_type in ("zombie_target", "enemy_unit_target"):
+            candidate_lanes = [
+                idx
+                for idx, l in enumerate(obs.lanes)
+                if l.zombie is not None
+                and not l.zombie.is_gravestone
+                and not (spec.freeze_on_play and l.zombie.frozen)
+            ]
+            if not candidate_lanes:
+                return keep_action
+            best_lane = candidate_lanes[0]
+            best_score = -1e9
+            for lane_idx in candidate_lanes:
+                sim = _clone_sim_lanes(obs.lanes)
+                if not self._apply_candidate_to_sim(sim, spec, lane_idx):
+                    continue
+                after = simulate_combat(
+                    sim,
+                    player_hp=p_hp,
+                    opponent_hp=opp_hp,
+                    opponent_blocks_remaining=obs.opponent_blocks_remaining,
+                    opponent_block_segments=obs.opponent_block_segments,
+                )
+                score = self._score_candidate(
+                    obs=obs,
+                    baseline=baseline,
+                    after=after,
+                    spec=spec,
+                    target_lane=lane_idx,
+                    has_playable_unit=False,
+                )
+                if score > best_score:
+                    best_score = score
+                    best_lane = lane_idx
+            if best_score > 0.0 or spec.draw_cards > 0:
+                return PlannedAction(
+                    kind="DRAG",
+                    x1=card_x,
+                    y1=card_y,
+                    x2=LANE_CENTERS_X[best_lane],
+                    y2=ZOMBIE_TARGET_Y,
+                    target_lane=best_lane,
+                    reason=f"Play Superpower '{spec.name}' -> Lane {best_lane + 1} [EV={best_score:.1f}]",
+                    score=best_score,
+                )
+            return keep_action
+
+        if spec.target_type in ("friendly_plant_target", "friendly_unit_target"):
+            candidate_lanes = [idx for idx, l in enumerate(obs.lanes) if len(l.plants) > 0]
+            if not candidate_lanes:
+                return keep_action
+            best_lane = candidate_lanes[0]
+            best_score = -1e9
+            for lane_idx in candidate_lanes:
+                sim = _clone_sim_lanes(obs.lanes)
+                if not self._apply_candidate_to_sim(sim, spec, lane_idx):
+                    continue
+                after = simulate_combat(
+                    sim,
+                    player_hp=p_hp,
+                    opponent_hp=opp_hp,
+                    opponent_blocks_remaining=obs.opponent_blocks_remaining,
+                    opponent_block_segments=obs.opponent_block_segments,
+                )
+                score = self._score_candidate(
+                    obs=obs,
+                    baseline=baseline,
+                    after=after,
+                    spec=spec,
+                    target_lane=lane_idx,
+                    has_playable_unit=False,
+                )
+                if score > best_score:
+                    best_score = score
+                    best_lane = lane_idx
+            if best_score > 4.0:
+                return PlannedAction(
+                    kind="DRAG",
+                    x1=card_x,
+                    y1=card_y,
+                    x2=LANE_CENTERS_X[best_lane],
+                    y2=FRIENDLY_TARGET_Y,
+                    target_lane=best_lane,
+                    reason=f"Play Superpower '{spec.name}' -> Lane {best_lane + 1} [EV={best_score:.1f}]",
+                    score=best_score,
+                )
+            return keep_action
+
+        if spec.target_type == "middle_lane_blast":
+            mid_z = obs.lanes[2].zombie
+            if mid_z is not None and mid_z.is_gravestone:
+                return keep_action
+            return PlannedAction(
+                kind="DRAG",
+                x1=card_x,
+                y1=card_y,
+                x2=LANE_CENTERS_X[2],
+                y2=300,
+                target_lane=2,
+                reason=f"Play Superpower '{spec.name}' -> Middle Lane (free 5 dmg)",
+            )
+
+        if spec.bounce_on_play:
+            active_z = [l for l in obs.lanes if l.zombie is not None and not l.zombie.is_gravestone]
+            if not active_z:
+                return keep_action
+            return PlannedAction(
+                kind="DRAG",
+                x1=card_x,
+                y1=card_y,
+                x2=500,
+                y2=300,
+                reason=f"Play Superpower '{spec.name}' (free bounce)",
+            )
+
+        if spec.draw_cards > 0 or spec.direct_damage > 0:
+            return PlannedAction(
+                kind="DRAG",
+                x1=card_x,
+                y1=card_y,
+                x2=500,
+                y2=300,
+                reason=f"Play Superpower '{spec.name}' (free value)",
+            )
+
+        return keep_action

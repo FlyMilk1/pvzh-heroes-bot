@@ -136,7 +136,7 @@ def test_adb_connect_raises_when_multiple_devices_and_no_serial(
         return subprocess.CompletedProcess(
             cmd,
             0,
-            stdout="List of devices attached\n127.0.0.1:5555 device\nemulator-5554 device\n",
+            stdout="List of devices attached\nemulator-5554 device\nemulator-5556 device\n",
             stderr="",
         )
 

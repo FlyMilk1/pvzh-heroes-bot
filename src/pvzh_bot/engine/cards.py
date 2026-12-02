@@ -338,14 +338,37 @@ def parse_card_from_tooltip_ocr(
             "+" in lowered or "bonus attack" in lowered or "heal" in lowered
         ):
             target_type = "friendly_plant_target"
-            target_type = "zombie_target"
-        elif "a plant" in lowered and (
-            "+" in lowered or "bonus attack" in lowered or "heal" in lowered
-        ):
-            target_type = "friendly_plant_target"
+
+    # Match common ability text when the card title was not captured in the tooltip
+    ability_matches: tuple[tuple[CardKind, tuple[str, ...], str], ...] = (
+        ("trick", ("bounce a random zombie",), "Whirlwind"),
+        ("trick", ("5 damage in the middle lane", "middle lane"), "Precision Blast"),
+        ("trick", ("freeze a zombie", "draw a card"), "Big Chill"),
+        ("trick", ("a plant gets +3",), "Fertilize"),
+        ("trick", ("a plant gets",), "Embiggen"),
+        ("plant", ("when you play a pea", "+2/+2"), "Podfather"),
+        ("plant", ("gets +1/+1 when a zombie trick",), "Black-Eyed Pea"),
+        ("trick", ("draw two cards", "draw 2 cards"), "Flourish"),
+        ("plant", ("gains +1/+1 each turn", "gets +1/+1 at the start"), "Pea Pod"),
+        ("plant", ("peas in this lane get +2",), "Torchwood"),
+        ("trick", ("freeze a zombie",), "Iceberg Lettuce"),
+        ("trick", ("bounce a zombie",), "Spring Bean"),
+        ("trick", ("bounce a gravestone",), "Grave Mistake"),
+        ("trick", ("does a bonus attack",), "Plant Food"),
+    )
+    for expected_kind, keywords, card_name in ability_matches:
+        if kind == expected_kind and all(kw in lowered for kw in keywords) and card_name.lower() in KNOWN_CARDS:
+            return KNOWN_CARDS[card_name.lower()]
+
+    non_digit_lines = [
+        line.strip()
+        for line in ocr_lines
+        if line.strip() and not line.strip().lstrip("+-").isdigit() and len(line.strip()) >= 3
+    ]
+    fallback_name = non_digit_lines[0] if non_digit_lines else "Unknown Card"
 
     return CardSpec(
-        name=ocr_lines[0].strip() if ocr_lines else "Unknown Card",
+        name=fallback_name,
         cost=max(0, fallback_cost),
         kind=kind,
         attack=max(0, fallback_attack),
@@ -412,7 +435,15 @@ class CardArtCache:
         try:
             raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                self._entries = raw
+                self._entries = {
+                    k: v
+                    for k, v in raw.items()
+                    if isinstance(v, dict)
+                    and isinstance(v.get("spec"), dict)
+                    and str(v["spec"].get("name", "")).strip()
+                    and not str(v["spec"].get("name", "")).strip().lstrip("+-").isdigit()
+                    and str(v["spec"].get("name", "")) != "Unknown Card"
+                }
         except Exception:
             self._entries = {}
 
@@ -450,6 +481,9 @@ class CardArtCache:
 
     def put(self, crop_bgr: np.ndarray, spec: CardSpec) -> None:
         if crop_bgr.size == 0:
+            return
+        clean_name = spec.name.strip()
+        if not clean_name or clean_name.lstrip("+-").isdigit() or clean_name == "Unknown Card":
             return
         dhash, hsv_vec = compute_art_signature(crop_bgr)
         self._entries[dhash] = {

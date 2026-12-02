@@ -314,6 +314,18 @@ class PerceptionEngine:
                     txt = str(item[0]) if item else ""
                     parsed.append(_parse_int_from_text(txt))
                 if len(parsed) == len(crops_with_mode):
+                    # Fallback on raw upscaled crops for colored/buffed/anti-hero digits that HSV mask dropped
+                    missing = [i for i, v in enumerate(parsed) if v is None and not crops_with_mode[i][1] and crops_with_mode[i][0].size > 0]
+                    if missing:
+                        raw_pads = []
+                        for i in missing:
+                            c = crops_with_mode[i][0]
+                            up = cv2.resize(c, (max(1, c.shape[1] * 3), max(1, c.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
+                            raw_pads.append(cv2.copyMakeBorder(up, 16, 16, 32, 32, cv2.BORDER_CONSTANT, value=(255, 255, 255)))
+                        fb_res, _ = ocr.text_rec(raw_pads)
+                        for idx, item in zip(missing, fb_res):
+                            txt = str(item[0]) if item else ""
+                            parsed[idx] = _parse_int_from_text(txt)
                     return parsed
             except Exception as exc:
                 logger.debug("Batched text_rec failed, falling back: %s", exc)
@@ -402,9 +414,6 @@ class PerceptionEngine:
 
     def _classify_board_screen(self, bgr: np.ndarray) -> tuple[ScreenKind, list[OcrBox], dict[str, tuple[int, int]], str]:
         """Fast classification when in-game board HUD is present (avoids full-frame OCR)."""
-        if self._has_plants_play_banner(bgr):
-            return ScreenKind.OPPONENT_OR_COMBAT, [], {}, ""
-
         if self._is_zombie_side(bgr):
             z_phase = self._detect_zombie_active_phase(bgr)
             if z_phase is not None:
@@ -416,10 +425,11 @@ class PerceptionEngine:
         h = bgr.shape[0]
         lower_green = _is_green_button_region(bgr, 120, 760, 880, 920, min_ratio=0.14)
         lower_blue = _hsv_fraction(_crop_norm(bgr, 120, 760, 880, 920), (95, 110, 110), (130, 255, 255)) >= 0.14
+        lower_yellow = _is_yellow_button_region(bgr, 320, 845, 680, 925, min_ratio=0.04)
         upper_bright = _mean_v(_crop_norm(bgr, 180, 130, 820, 225)) >= 110.0
 
         boxes: list[OcrBox] = []
-        if lower_green or lower_blue:
+        if lower_green or lower_blue or lower_yellow:
             y_off = int(round(0.75 * h))
             boxes.extend(self._run_ocr(_crop_norm(bgr, 0, 750, 1000, 940), y_offset_px=y_off, full_h=h))
         if upper_bright:
@@ -430,7 +440,11 @@ class PerceptionEngine:
         joined = " | ".join(b.text.lower() for b in boxes if b.text)
 
         if "keep" in buttons and buttons["keep"][1] >= 700:
-            return ScreenKind.SUPERPOWER_BLOCK_CHOICE, boxes, buttons, ""
+            y_off_mid = int(round(0.26 * h))
+            mid_boxes = self._run_ocr(_crop_norm(bgr, 150, 260, 850, 580), y_offset_px=y_off_mid, full_h=h)
+            boxes.extend(mid_boxes)
+            prompt_text = " ".join(b.text for b in sorted(mid_boxes, key=lambda x: (x.ny, x.nx)) if b.text)
+            return ScreenKind.SUPERPOWER_BLOCK_CHOICE, boxes, buttons, prompt_text
         for b in boxes:
             tl = b.text.lower()
             if b.ny < 680 and any(w in tl for w in ("choose ", "select ", "tap a ", "pick a ")):
@@ -453,6 +467,12 @@ class PerceptionEngine:
 
         if "choose a deck" in joined or "create custom deck" in joined:
             return ScreenKind.DECK_SELECTOR, buttons, ""
+
+        if any(k in joined for k in ("victory", "you win", "earned ")) and "star" in joined:
+            return ScreenKind.VICTORY_SCREEN, buttons, ""
+
+        if any(k in joined for k in ("open store", "google play", "app store")) and "ranked match" not in joined:
+            return ScreenKind.AD_OR_POPUP, buttons, ""
 
         if (
             "ranked match" in joined
@@ -540,12 +560,15 @@ class PerceptionEngine:
         hx_norm = nx1 + int((float(np.mean(xs_r)) / max(1, w_s)) * (nx2 - nx1))
 
         is_wall = green_ratio < 0.012
-        ax_norm = None
-        ay_norm = None
+        ax_norm = hx_norm - 48
+        ay_norm = hy_norm
         if not is_wall:
             ys_g, xs_g = np.where(green_mask[badge_region_y:, :] > 0)
-            ay_norm = ny1 + int(((badge_region_y + float(np.mean(ys_g))) / max(1, h_s)) * (ny2 - ny1))
-            ax_norm = nx1 + int((float(np.mean(xs_g)) / max(1, w_s)) * (nx2 - nx1))
+            cand_ay = ny1 + int(((badge_region_y + float(np.mean(ys_g))) / max(1, h_s)) * (ny2 - ny1))
+            cand_ax = nx1 + int((float(np.mean(xs_g)) / max(1, w_s)) * (nx2 - nx1))
+            # Only trust green centroid if it is aligned with the heart row (not a green plant head above)
+            if abs(cand_ay - hy_norm) <= 15 and 22 <= (hx_norm - cand_ax) <= 75:
+                ax_norm, ay_norm = cand_ax, cand_ay
 
         ice_ratio = _hsv_fraction(slot[:badge_region_y, :], (88, 95, 165), (112, 255, 255))
         return {
@@ -553,7 +576,7 @@ class PerceptionEngine:
             "is_wall": is_wall,
             "frozen": ice_ratio >= 0.16,
             "health_roi": (hx_norm - 24, hy_norm - 18, hx_norm + 24, hy_norm + 18),
-            "attack_roi": (ax_norm - 24, ay_norm - 18, ax_norm + 24, ay_norm + 18) if ax_norm is not None and ay_norm is not None else None,
+            "attack_roi": (ax_norm - 24, ay_norm - 18, ax_norm + 24, ay_norm + 18),
         }
 
     def _scan_hand_candidates(self, bgr: np.ndarray, *, is_zombie_side: bool = False) -> list[dict[str, Any]]:
@@ -690,13 +713,15 @@ class PerceptionEngine:
             if det.get("is_gravestone"):
                 return UnitObservation(attack=2, health=3, is_gravestone=True)
             health = vals[det["health_idx"]] or 1
-            atk = 0 if det["is_wall"] else (vals[det["attack_idx"]] or 1 if det["attack_idx"] is not None else 1)
+            ocr_atk = vals[det["attack_idx"]] if det["attack_idx"] is not None else None
+            is_wall = bool(det["is_wall"]) and ocr_atk is None
+            atk = 0 if is_wall else (ocr_atk if ocr_atk is not None else 1)
             return UnitObservation(
                 attack=atk,
                 health=health,
                 frozen=bool(det["frozen"]),
                 is_gravestone=False,
-                is_wall=bool(det["is_wall"]),
+                is_wall=is_wall,
             )
 
         lanes: list[LaneObservation] = []
@@ -818,7 +843,7 @@ class PerceptionEngine:
         """Read an open card inspection popup via RapidOCR and convert to CardSpec."""
         bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
         boxes = self._run_ocr(bgr)
-        lines = [b.text for b in sorted(boxes, key=lambda x: (x.ny, x.nx)) if 100 <= b.ny <= 780]
+        lines = [b.text for b in sorted(boxes, key=lambda x: (x.ny, x.nx)) if 220 <= b.ny <= 680]
         return parse_card_from_tooltip_ocr(
             lines,
             fallback_cost=fallback_cost,

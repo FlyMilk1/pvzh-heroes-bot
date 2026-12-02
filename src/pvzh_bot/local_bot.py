@@ -15,6 +15,7 @@ from rich.console import Console
 
 from pvzh_bot.config import BotConfig
 from pvzh_bot.device.base import DeviceController
+from pvzh_bot.engine.cards import parse_card_from_tooltip_ocr
 from pvzh_bot.engine.perception import (
     LANE_CENTERS_X,
     GameObservation,
@@ -292,7 +293,7 @@ class LocalPvzhBot:
             self._inspected_slots_this_turn.add(plan.card_index)
             card = next((c for c in obs.hand if c.index == plan.card_index), None)
             if card is not None and not self.config.gameplay.dry_run:
-                self._tap_hold_norm(plan.x1, plan.y1, obs.width, obs.height)
+                self._tap_norm(plan.x1, plan.y1, obs.width, obs.height)
                 self._sleep(0.55)
                 tip_img = self.device.capture_screen()
                 spec = self.perception.read_tooltip_card(
@@ -413,14 +414,11 @@ class LocalPvzhBot:
             summary = "wait (opponent turn / combat)"
 
         elif obs.screen == ScreenKind.SUPERPOWER_BLOCK_CHOICE:
-            if "play" in obs.action_buttons and obs.action_buttons["play"][1] >= 700:
-                px, py = obs.action_buttons["play"]
-                self._tap_norm(px, py, obs.width, obs.height)
-                summary = f"play Superpower ({px}, {py})"
-            else:
-                kx, ky = obs.action_buttons.get("keep", (650, 860))
-                self._tap_norm(kx, ky, obs.width, obs.height)
-                summary = f"keep Superpower ({kx}, {ky})"
+            lines = [obs.prompt_text] if obs.prompt_text else [b.text for b in obs.ocr_boxes if 220 <= b.ny <= 620]
+            spec = parse_card_from_tooltip_ocr(lines, fallback_cost=1, is_unit_hint=False)
+            plan = self.solver.choose_superpower_block_action(obs, spec)
+            self._drag_norm(plan.x1, plan.y1, plan.x2, plan.y2, obs.width, obs.height)
+            summary = plan.reason
 
         elif obs.screen == ScreenKind.CHOICE_OR_TARGET_PROMPT:
             # Pick strongest Zombie if present, else strongest friendly Plant, else middle lane
