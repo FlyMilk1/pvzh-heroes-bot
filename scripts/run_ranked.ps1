@@ -17,6 +17,7 @@ param(
     [string]$WindowTitle = "",
     [ValidateSet("", "auto", "plants", "zombies")]
     [string]$Side = "",
+    [string]$Deck = "",
     [int]$MaxMatches = -1,
     [ValidateSet("", "low", "medium", "high", "xhigh")]
     [string]$ThinkingLevel = "",
@@ -42,6 +43,7 @@ try {
     if ($Connect) { $ArgsList += @("--connect", $Connect) }
     if ($WindowTitle) { $ArgsList += @("--window-title", $WindowTitle) }
     if ($Side) { $ArgsList += @("--side", $Side) }
+    if ($Deck) { $ArgsList += @("--deck", $Deck) }
     if ($MaxMatches -ge 0) { $ArgsList += @("--max-matches", $MaxMatches.ToString()) }
     if ($ThinkingLevel) { $ArgsList += @("--thinking-level", $ThinkingLevel) }
     if ($DryRun) { $ArgsList += "--dry-run" }
