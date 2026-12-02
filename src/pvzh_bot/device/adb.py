@@ -477,13 +477,19 @@ class AdbDeviceController(DeviceController):
                     "or connect an Android device via USB."
                 )
             if len(online) > 1:
-                serials = ", ".join(d.serial for d in online)
-                raise DeviceError(
-                    f"Multiple ADB devices online ({serials}). Specify `device.adb_serial` "
-                    "in config/bot.yaml or pass `--serial <id>`."
-                )
-            selected = online[0]
-            self.serial = selected.serial
+                serials_set = {d.serial for d in online}
+                if serials_set == {"127.0.0.1:5555", "emulator-5554"}:
+                    selected = next(d for d in online if d.serial == "emulator-5554")
+                    self.serial = selected.serial
+                else:
+                    serials = ", ".join(d.serial for d in online)
+                    raise DeviceError(
+                        f"Multiple ADB devices online ({serials}). Specify `device.adb_serial` "
+                        "in config/bot.yaml or pass `--serial <id>`."
+                    )
+            else:
+                selected = online[0]
+                self.serial = selected.serial
 
         screenshot = self.capture_screen()
         self.device_info = DeviceInfo(
