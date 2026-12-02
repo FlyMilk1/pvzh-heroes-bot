@@ -1,16 +1,19 @@
-# PvZ Heroes Ranked Bot (Gemini 4 Hydrogen — Medium)
+# PvZ Heroes Ranked Bot
 
-Autonomous local bot for playing **Plants vs. Zombies Heroes** ranked online matches using **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) with **`thinking_level: "medium"`** via the Google GenAI Interactions API.
+Autonomous & local CV/OCR/Solver bot for playing **Plants vs. Zombies Heroes** ranked online matches on **BlueStacks 5 (Pie 64-bit)** via ADB (or Windows desktop capture).
 
 ## Features
 
-- **Gemini 4 Hydrogen (`medium` reasoning)**: Uses the `google-genai` Interactions API (`client.interactions.create`) with structured JSON output (`response_format`), high-resolution screenshot understanding, and match-scoped stateful memory (`previous_interaction_id`).
-- **0–1000 Coordinate Grid Vision**: Automatically overlays a semi-transparent normalized `0–1000` grid on screenshots sent to the model so card drags to Lanes 1–5 (Heights, Ground, Water) and menu taps stay accurate on any display resolution.
+- **Two Play Modes**:
+  - **Local CV + RapidOCR + Expectimax Mode (`pvzh-bot local` / `.\scripts\run_local.ps1`)**: Zero-API-key local engine using OpenCV, `RapidOCR`, a Plant & Zombie card/trick knowledge base, and a left-to-right combat simulator. Supports both **Plants** and **Zombies** across all 4 turn phases (*Zombie Play → Plant Play → Zombie Tricks → Combat*), plus landscape ad `✕` dismissal.
+  - **Autonomous Gemini 4 Hydrogen Mode (`pvzh-bot run` / `.\scripts\run_ranked.ps1`)**: Uses the `google-genai` Interactions API (`gemini-4-hydrogen`, `thinking_level: "medium"`) with structured JSON output (`response_format`) and match-scoped memory.
+- **60fps `PvzhTouch` DEX Injector**: Bundles `pvzh_touch.jar` (`InputManager.injectInputEvent`) for smooth, reliable Unity card drag-and-drop on BlueStacks 5 (`Pie 64-bit`), with `draganddrop` and `swipe` fallbacks.
+- **0–1000 Coordinate Grid Vision**: Normalizes all coordinates to `0–1000` so taps, drags, and lane targets work across any display resolution.
 - **Two Device Backends**:
-  - `adb` (default): Works with Android phones over USB/Wi-Fi and Android emulators (BlueStacks, LDPlayer, Nox, MuMu, Android Emulator). Auto-discovers `adb.exe` from PATH, Android SDK, Unity Android SDK, and common emulators.
+  - `adb` (default): Auto-discovers BlueStacks 5 (`bluestacks.conf`, `HD-Adb.exe`, `127.0.0.1:5555`) and Android phones/emulators.
   - `window`: Captures any visible Windows game/emulator window (`mss` + `pywin32`) and sends smooth mouse clicks & drags.
-- **Repeatable Operations & Telemetry**: Every run creates `runs/<timestamp>/` containing `session.log`, `events.jsonl`, `summary.json` (win/loss record & token usage), and annotated action screenshots (`frames/`).
-- **Safety Guardrails**: Dry-run mode, single-step inspection (`pvzh-bot step`), stuck-screen detection & recovery, and strict prompt rules prohibiting shop/pack purchases or conceding.
+- **Repeatable Operations & Telemetry**: Every run creates `runs/<timestamp>/` containing `events.jsonl`, `summary.json`, and annotated action screenshots (`frames/`).
+- **Safety Guardrails**: Dry-run mode, closed-loop drag verification, and strict rules prohibiting shop/pack purchases or conceding.
 
 ---
 
