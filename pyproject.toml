@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pvzh-heroes-bot"
+version = "0.1.0"
+description = "Autonomous Plants vs. Zombies Heroes ranked online bot powered by Gemini 4 Hydrogen (Medium)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=3.5.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pillow>=11.0.0",
+    "pyyaml>=6.0.2",
+    "python-dotenv>=1.0.1",
+    "rich>=13.9.0",
+    "typer>=0.15.0",
+    "mss>=9.0.1",
+    "numpy>=2.0.0",
+    "opencv-python>=4.10.0",
+    "scipy>=1.14.0",
+    "rapidocr-onnxruntime>=1.4.0",
+    "pywin32>=308; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+pvzh-bot = "pvzh_bot.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pvzh_bot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

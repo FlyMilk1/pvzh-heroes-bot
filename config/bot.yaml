@@ -1,0 +1,62 @@
+# Plants vs. Zombies Heroes Bot Configuration
+# Powered by Gemini 4 Hydrogen (Medium reasoning)
+
+model:
+  name: "gemini-4-hydrogen"
+  thinking_level: "medium"
+  image_resolution: "high"
+  # Leave null to use Gemini 4 Hydrogen's default reasoning sampling (recommended)
+  temperature: null
+  max_output_tokens: 2048
+  store_interactions: true
+  max_context_turns: 14
+  max_retries: 3
+  retry_backoff_seconds: 2.0
+
+device:
+  # Backend: "adb" (Android phone/emulator via ADB) or "window" (Windows desktop capture/input)
+  backend: "adb"
+  # Leave null to auto-detect adb.exe from PATH, Unity SDK, Android SDK, or emulators
+  adb_path: null
+  # Leave null to use the single connected ADB device, or specify e.g. "127.0.0.1:5555"
+  adb_serial: null
+  # Optional TCP target to auto-connect on startup (e.g. "127.0.0.1:5555" for BlueStacks/LDPlayer)
+  adb_connect_address: null
+  # PvZ Heroes Android package name
+  package_name: "com.ea.gp.pvzheroes"
+  # Auto-launch the game on ADB if not in foreground
+  auto_launch_game: true
+  # Window title substring used only when backend == "window"
+  window_title: "Plants vs. Zombies"
+
+gameplay:
+  # Preferred faction: "auto" (use currently selected deck), "plants", or "zombies"
+  preferred_side: "auto"
+  # 0 means run indefinitely until Ctrl+C
+  max_matches: 0
+  # Polling interval while waiting for animations / opponent / matchmaking
+  poll_interval_seconds: 2.5
+  # Pause between consecutive actions returned in a single step
+  action_delay_seconds: 0.9
+  # Default swipe duration for dragging a card to a lane (milliseconds)
+  default_drag_duration_ms: 550
+  # Max consecutive identical screenshots before nudging recovery
+  stuck_frame_threshold: 8
+  # Max consecutive unrecoverable errors before aborting
+  max_consecutive_errors: 10
+  # If true, analyze screens and log actions without sending taps/drags
+  dry_run: false
+
+vision:
+  # Max width/height sent to Gemini (preserves aspect ratio)
+  max_image_dimension: 1280
+  # JPEG quality sent to Gemini API
+  jpeg_quality: 85
+  # Overlay a 0-1000 normalized coordinate grid so card drags & taps stay accurate
+  overlay_grid: true
+  # Save raw + annotated action screenshots under runs/<session>/frames/
+  save_screenshots: true
+
+logging:
+  runs_dir: "runs"
+  level: "INFO"
