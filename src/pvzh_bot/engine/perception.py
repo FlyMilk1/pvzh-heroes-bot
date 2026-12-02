@@ -64,6 +64,8 @@ class UnitObservation:
     frozen: bool = False
     is_gravestone: bool = False
     is_wall: bool = False
+    deadly: bool = False
+    spec: Optional[CardSpec] = None
 
 
 @dataclass
@@ -75,6 +77,7 @@ class LaneObservation:
     plants: list[UnitObservation] = field(default_factory=list)
     has_zombie_env: bool = False
     has_plant_env: bool = False
+    env_spec: Optional[CardSpec] = None
 
 
 @dataclass
@@ -213,7 +216,7 @@ def _prep_digit_crop(crop_bgr: np.ndarray, *, dark_digits: bool) -> np.ndarray:
     else:
         mask = cv2.inRange(hsv, np.array([0, 0, int(vmax * 0.75)]), np.array([180, 95, 255]))
     bw = cv2.cvtColor(cv2.bitwise_not(mask), cv2.COLOR_GRAY2BGR)
-    return cv2.copyMakeBorder(bw, 20, 20, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    return cv2.copyMakeBorder(bw, 16, 16, 32, 32, cv2.BORDER_CONSTANT, value=(255, 255, 255))
 
 
 class PerceptionEngine:
@@ -225,10 +228,12 @@ class PerceptionEngine:
         art_cache: Optional[CardArtCache] = None,
         ocr_engine: Optional[Any] = None,
         enable_ocr: bool = True,
+        preferred_side: str = "plants",
     ) -> None:
         self.art_cache = art_cache or CardArtCache()
         self._ocr = ocr_engine
         self._enable_ocr = enable_ocr
+        self.preferred_side = preferred_side.lower()
 
     def _get_ocr(self) -> Optional[Any]:
         if not self._enable_ocr:
@@ -315,17 +320,64 @@ class PerceptionEngine:
                     parsed.append(_parse_int_from_text(txt))
                 if len(parsed) == len(crops_with_mode):
                     # Fallback on raw upscaled crops for colored/buffed/anti-hero digits that HSV mask dropped
-                    missing = [i for i, v in enumerate(parsed) if v is None and not crops_with_mode[i][1] and crops_with_mode[i][0].size > 0]
-                    if missing:
+                    missing_light = [
+                        i
+                        for i, v in enumerate(parsed)
+                        if v is None and not crops_with_mode[i][1] and crops_with_mode[i][0].size > 0
+                    ]
+                    if missing_light:
                         raw_pads = []
-                        for i in missing:
+                        for i in missing_light:
                             c = crops_with_mode[i][0]
                             up = cv2.resize(c, (max(1, c.shape[1] * 3), max(1, c.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
                             raw_pads.append(cv2.copyMakeBorder(up, 16, 16, 32, 32, cv2.BORDER_CONSTANT, value=(255, 255, 255)))
                         fb_res, _ = ocr.text_rec(raw_pads)
-                        for idx, item in zip(missing, fb_res):
+                        for idx, item in zip(missing_light, fb_res):
                             txt = str(item[0]) if item else ""
                             parsed[idx] = _parse_int_from_text(txt)
+
+                        still_light = [i for i in missing_light if parsed[i] is None]
+                        if still_light:
+                            white_pads = []
+                            for i in still_light:
+                                c = crops_with_mode[i][0]
+                                up = cv2.resize(c, (max(1, c.shape[1] * 3), max(1, c.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
+                                hsv_u = cv2.cvtColor(up, cv2.COLOR_BGR2HSV)
+                                wmask = cv2.inRange(hsv_u, np.array([0, 0, 200]), np.array([180, 55, 255]))
+                                bw_inv = cv2.cvtColor(cv2.bitwise_not(wmask), cv2.COLOR_GRAY2BGR)
+                                white_pads.append(
+                                    cv2.copyMakeBorder(bw_inv, 16, 16, 32, 32, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                                )
+                            fb_res2, _ = ocr.text_rec(white_pads)
+                            for idx, item in zip(still_light, fb_res2):
+                                txt = str(item[0]) if item else ""
+                                parsed[idx] = _parse_int_from_text(txt)
+
+                    # Fallback for dark digits (Brain HUD / card cost badges) using fixed grayscale thresholds
+                    missing_dark = [
+                        i
+                        for i, v in enumerate(parsed)
+                        if v is None and crops_with_mode[i][1] and crops_with_mode[i][0].size > 0
+                    ]
+                    if missing_dark:
+                        for thr in (75, 95, 60):
+                            still = [i for i in missing_dark if parsed[i] is None]
+                            if not still:
+                                break
+                            thr_pads = []
+                            for i in still:
+                                c = crops_with_mode[i][0]
+                                up = cv2.resize(c, (max(1, c.shape[1] * 3), max(1, c.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
+                                gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
+                                _, bw = cv2.threshold(gray, thr, 255, cv2.THRESH_BINARY)
+                                bw_bgr = cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR)
+                                thr_pads.append(
+                                    cv2.copyMakeBorder(bw_bgr, 20, 20, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                                )
+                            fb_res, _ = ocr.text_rec(thr_pads)
+                            for idx, item in zip(still, fb_res):
+                                txt = str(item[0]) if item else ""
+                                parsed[idx] = _parse_int_from_text(txt)
                     return parsed
             except Exception as exc:
                 logger.debug("Batched text_rec failed, falling back: %s", exc)
@@ -372,7 +424,7 @@ class PerceptionEngine:
         # Wedge 3 (right-mid, 855..905, 682..718): Question Mark = Zombie Tricks Phase
         tricks_wedge = _crop_norm(bgr, 855, 682, 905, 718)
         tricks_lit = _hsv_fraction(tricks_wedge, (90, 80, 120), (165, 255, 255))
-        if tricks_lit >= 0.20 and tricks_lit >= skull_purple:
+        if tricks_lit >= 0.24 and tricks_lit > skull_purple * 1.15:
             return ScreenKind.ZOMBIE_TRICKS_TURN
         if skull_purple >= 0.20:
             return ScreenKind.ZOMBIE_PLAY_TURN
@@ -449,6 +501,12 @@ class PerceptionEngine:
             tl = b.text.lower()
             if b.ny < 680 and any(w in tl for w in ("choose ", "select ", "tap a ", "pick a ")):
                 return ScreenKind.CHOICE_OR_TARGET_PROMPT, boxes, buttons, b.text
+        compact = re.sub(r"\s+", "", joined)
+        is_z_side = self._is_zombie_side(bgr) or self.preferred_side == "zombies"
+        if "plantswin" in compact:
+            return (ScreenKind.DEFEAT_SCREEN if is_z_side else ScreenKind.VICTORY_SCREEN), boxes, buttons, ""
+        if "zombieswin" in compact:
+            return (ScreenKind.VICTORY_SCREEN if is_z_side else ScreenKind.DEFEAT_SCREEN), boxes, buttons, ""
         if any(k in joined for k in ("victory", "you win")):
             return ScreenKind.VICTORY_SCREEN, boxes, buttons, ""
         if any(k in joined for k in ("defeat", "you lose")):
@@ -463,15 +521,35 @@ class PerceptionEngine:
     ) -> tuple[ScreenKind, dict[str, tuple[int, int]], str]:
         lower_texts = [(b.text.lower(), b) for b in boxes if b.text]
         joined = " | ".join(t for t, _ in lower_texts)
+        compact = re.sub(r"\s+", "", joined)
         buttons = self._extract_buttons(boxes)
 
         if "choose a deck" in joined or "create custom deck" in joined:
             return ScreenKind.DECK_SELECTOR, buttons, ""
 
-        if any(k in joined for k in ("victory", "you win", "earned ")) and "star" in joined:
-            return ScreenKind.VICTORY_SCREEN, buttons, ""
+        center_v = _mean_v(_crop_norm(bgr, 100, 100, 900, 820))
+        if (
+            any(k in joined for k in ("searching", "finding", "loading", "waiting for opponent", "connecting"))
+            or center_v < 28.0
+        ):
+            return ScreenKind.MATCHMAKING_OR_LOADING, buttons, ""
 
-        if any(k in joined for k in ("open store", "google play", "app store")) and "ranked match" not in joined:
+        if "plantswin" in compact:
+            return (ScreenKind.DEFEAT_SCREEN if self.preferred_side == "zombies" else ScreenKind.VICTORY_SCREEN), buttons, ""
+        if "zombieswin" in compact:
+            return (ScreenKind.VICTORY_SCREEN if self.preferred_side == "zombies" else ScreenKind.DEFEAT_SCREEN), buttons, ""
+
+        if any(k in joined for k in ("victory", "you win")) or (
+            any(k in joined for k in ("earned ", "rank up")) and "star" in joined
+        ):
+            return ScreenKind.VICTORY_SCREEN, buttons, ""
+        if any(k in joined for k in ("defeat", "you lose")) or ("lost " in joined and "star" in joined):
+            return ScreenKind.DEFEAT_SCREEN, buttons, ""
+
+        if (
+            any(k in joined for k in ("open store", "google play", "app store", "search for games", "system apps"))
+            and "ranked match" not in joined
+        ):
             return ScreenKind.AD_OR_POPUP, buttons, ""
 
         if (
@@ -491,30 +569,21 @@ class PerceptionEngine:
             buttons.setdefault("battle", (500, 760))
             return ScreenKind.HOME_MENU, buttons, ""
 
+        upper_green = _hsv_fraction(_crop_norm(bgr, 100, 100, 900, 300), (38, 110, 100), (85, 255, 255))
         if (
             "redraw" in joined
             or "starting cards" in joined
             or "let's rock" in joined
             or "lets rock" in joined
             or (
-                _is_green_button_region(bgr, 315, 742, 685, 840, min_ratio=0.40)
+                upper_green < 0.25
+                and _is_green_button_region(bgr, 315, 742, 685, 840, min_ratio=0.40)
                 and _is_green_button_region(bgr, 225, 395, 295, 450, min_ratio=0.25)
             )
         ):
             buttons.setdefault("let's rock", (500, 790))
             return ScreenKind.MULLIGAN, buttons, ""
 
-        center_v = _mean_v(_crop_norm(bgr, 100, 100, 900, 820))
-        if (
-            any(k in joined for k in ("searching", "finding", "loading", "waiting for opponent", "connecting"))
-            or center_v < 28.0
-        ):
-            return ScreenKind.MATCHMAKING_OR_LOADING, buttons, ""
-
-        if any(k in joined for k in ("victory", "you win")):
-            return ScreenKind.VICTORY_SCREEN, buttons, ""
-        if any(k in joined for k in ("defeat", "you lose")):
-            return ScreenKind.DEFEAT_SCREEN, buttons, ""
         if any(k in joined for k in ("tap to continue", "continue", "collect", "claim", "rank up", "reconnect", "retry")):
             return ScreenKind.REWARD_OR_CONTINUE, buttons, ""
         if any(k in joined for k in ("no thanks", "close", "skip", "special offer", "watch ad", "free gems")):
@@ -528,6 +597,8 @@ class PerceptionEngine:
         nx_center: int,
         ny1: int,
         ny2: int,
+        *,
+        allow_gravestone: Optional[bool] = None,
     ) -> Optional[dict[str, Any]]:
         """Detect presence & stat badge ROIs for a unit slot without running OCR yet."""
         nx1 = max(0, nx_center - 92)
@@ -542,98 +613,210 @@ class PerceptionEngine:
             cv2.inRange(hsv, np.array([0, 165, 140]), np.array([7, 255, 255])),
             cv2.inRange(hsv, np.array([170, 165, 140]), np.array([180, 255, 255])),
         )
+        purple_mask = cv2.inRange(hsv, np.array([130, 80, 90]), np.array([162, 255, 255]))
 
         h_s, w_s = slot.shape[:2]
-        badge_region_y = int(h_s * 0.42)
+        # Bottom-row Zombies often have red hats/eyes/collars above y~600; restrict badge search lower there.
+        badge_region_y = int(h_s * (0.62 if ny1 >= 490 else 0.42))
         red_ratio = float(np.count_nonzero(red_mask[badge_region_y:, :])) / max(1, red_mask[badge_region_y:, :].size)
         green_ratio = float(np.count_nonzero(green_mask[badge_region_y:, :])) / max(1, green_mask[badge_region_y:, :].size)
+        green_right = green_mask[badge_region_y:, w_s // 2 :]
+        green_right_ratio = float(np.count_nonzero(green_right)) / max(1, green_right.size)
+        purple_right = purple_mask[badge_region_y:, w_s // 2 :]
+        purple_right_ratio = float(np.count_nonzero(purple_right)) / max(1, purple_right.size)
 
+        gravestone_allowed = (ny1 < 350) if allow_gravestone is None else allow_gravestone
+        require_ocr_health = False
         if red_ratio < 0.025:
-            if ny1 < 350:
-                gray_stone = cv2.inRange(hsv, np.array([90, 10, 75]), np.array([130, 80, 175]))
-                if float(np.count_nonzero(gray_stone)) / float(gray_stone.size) > 0.24:
-                    return {"is_gravestone": True}
-            return None
-
-        ys_r, xs_r = np.where(red_mask[badge_region_y:, :] > 0)
-        hy_norm = ny1 + int(((badge_region_y + float(np.mean(ys_r))) / max(1, h_s)) * (ny2 - ny1))
-        hx_norm = nx1 + int((float(np.mean(xs_r)) / max(1, w_s)) * (nx2 - nx1))
+            # Check Armored green shield or high-saturation Untrickable purple heart strictly in lower badge rows.
+            if ny1 < 490:
+                sub_y = int(h_s * 0.62)
+                green_sub = green_mask[sub_y:, w_s // 2 :]
+                purple_hi = cv2.inRange(hsv[sub_y:, w_s // 2 :], np.array([130, 145, 110]), np.array([162, 255, 255]))
+                green_sub_ratio = float(np.count_nonzero(green_sub)) / max(1, green_sub.size)
+                purple_sub_ratio = float(np.count_nonzero(purple_hi)) / max(1, purple_hi.size)
+                health_m = None
+                if green_sub_ratio >= 0.055:
+                    health_m = green_sub
+                elif 0.050 <= purple_sub_ratio <= 0.36:
+                    health_m = purple_hi
+                if health_m is not None:
+                    ys_h, xs_h = np.where(health_m > 0)
+                    hy_norm = ny1 + int(((sub_y + float(np.mean(ys_h))) / max(1, h_s)) * (ny2 - ny1))
+                    hx_norm = nx1 + int(((w_s // 2 + float(np.mean(xs_h))) / max(1, w_s)) * (nx2 - nx1))
+                    if (nx_center - 15) <= hx_norm <= min(922, nx_center + 65):
+                        require_ocr_health = True
+            if not require_ocr_health:
+                if gravestone_allowed:
+                    gray_stone = cv2.inRange(hsv, np.array([90, 10, 75]), np.array([150, 85, 185]))
+                    if float(np.count_nonzero(gray_stone)) / float(gray_stone.size) > 0.20:
+                        return {"is_gravestone": True}
+                return None
+        else:
+            ys_r, xs_r = np.where(red_mask[badge_region_y:, :] > 0)
+            hy_norm = ny1 + int(((badge_region_y + float(np.mean(ys_r))) / max(1, h_s)) * (ny2 - ny1))
+            hx_norm = nx1 + int((float(np.mean(xs_r)) / max(1, w_s)) * (nx2 - nx1))
 
         is_wall = green_ratio < 0.012
+        is_deadly = False
         ax_norm = hx_norm - 48
         ay_norm = hy_norm
         if not is_wall:
-            ys_g, xs_g = np.where(green_mask[badge_region_y:, :] > 0)
-            cand_ay = ny1 + int(((badge_region_y + float(np.mean(ys_g))) / max(1, h_s)) * (ny2 - ny1))
-            cand_ax = nx1 + int((float(np.mean(xs_g)) / max(1, w_s)) * (nx2 - nx1))
-            # Only trust green centroid if it is aligned with the heart row (not a green plant head above)
-            if abs(cand_ay - hy_norm) <= 15 and 22 <= (hx_norm - cand_ax) <= 75:
-                ax_norm, ay_norm = cand_ax, cand_ay
+            left_green = green_mask[badge_region_y:, : max(1, int(w_s * 0.55))]
+            ys_g, xs_g = np.where(left_green > 0)
+            if len(ys_g) > 0:
+                cand_ay = ny1 + int(((badge_region_y + float(np.mean(ys_g))) / max(1, h_s)) * (ny2 - ny1))
+                cand_ax = nx1 + int((float(np.mean(xs_g)) / max(1, w_s)) * (nx2 - nx1))
+                if abs(cand_ay - hy_norm) <= 18 and 20 <= (hx_norm - cand_ax) <= 78:
+                    ax_norm, ay_norm = cand_ax, cand_ay
+                else:
+                    atk_probe = _crop_norm(bgr, ax_norm - 22, ay_norm - 16, ax_norm + 22, ay_norm + 16)
+                    if _hsv_fraction(atk_probe, (38, 110, 100), (86, 255, 255)) < 0.08:
+                        is_wall = True
+            else:
+                is_wall = True
 
-        ice_ratio = _hsv_fraction(slot[:badge_region_y, :], (88, 95, 165), (112, 255, 255))
+        if is_wall:
+            # Deadly Zombies replace the green attack starburst with a dark black skull + white digit!
+            skull_probe = _crop_norm(bgr, hx_norm - 72, hy_norm - 18, hx_norm - 24, hy_norm + 18)
+            dark_skull = _hsv_fraction(skull_probe, (0, 0, 0), (180, 255, 65))
+            white_digit = _hsv_fraction(skull_probe, (0, 0, 150), (180, 95, 255))
+            if dark_skull >= 0.25 and white_digit >= 0.004:
+                is_wall = False
+                is_deadly = True
+                ax_norm = hx_norm - 48
+                ay_norm = hy_norm
+
+        ice_region = slot[int(h_s * 0.42) :, :] if ny1 >= 490 else slot[:badge_region_y, :]
+        ice_ratio = _hsv_fraction(ice_region, (88, 95, 165), (112, 255, 255))
         return {
             "is_gravestone": False,
             "is_wall": is_wall,
+            "deadly": is_deadly,
+            "require_ocr_health": require_ocr_health,
             "frozen": ice_ratio >= 0.16,
-            "health_roi": (hx_norm - 24, hy_norm - 18, hx_norm + 24, hy_norm + 18),
-            "attack_roi": (ax_norm - 24, ay_norm - 18, ax_norm + 24, ay_norm + 18),
+            "health_roi": (hx_norm - 24, hy_norm - 22, hx_norm + 24, hy_norm + 22),
+            "attack_roi": None if is_wall else (ax_norm - 24, ay_norm - 20, ax_norm + 24, ay_norm + 20),
         }
 
     def _scan_hand_candidates(self, bgr: np.ndarray, *, is_zombie_side: bool = False) -> list[dict[str, Any]]:
         """Detect Sunburst (Plants) or Brain (Zombies) cost badges strictly by area, aspect, and row."""
-        hand_crop = _crop_norm(bgr, 80, 795, 940, 995)
-        if hand_crop.size == 0:
-            return []
-
         h_full, w_full = bgr.shape[:2]
-        x_off, y_off, _, _ = _norm_box(w_full, h_full, 80, 795, 940, 995)
-        hsv = cv2.cvtColor(hand_crop, cv2.COLOR_BGR2HSV)
-
-        if is_zombie_side:
-            badge_mask = cv2.inRange(hsv, np.array([140, 80, 100]), np.array([176, 255, 255]))
-        else:
-            badge_mask = cv2.inRange(hsv, np.array([15, 110, 105]), np.array([38, 255, 255]))
-        num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(badge_mask)
-
         scale = (w_full * h_full) / (720.0 * 1280.0)
         w_scale = w_full / 720.0
-        min_area = max(140, int(580 * scale))
-        max_area = max(500, int(1250 * scale))
-        min_dim = max(12, int(31 * w_scale))
-        max_dim = max(30, int(48 * w_scale))
 
-        raw_badges: list[tuple[int, int, float]] = []
-        for label_id in range(1, num_labels):
-            area = int(stats[label_id, cv2.CC_STAT_AREA])
-            bw = int(stats[label_id, cv2.CC_STAT_WIDTH])
-            bh = int(stats[label_id, cv2.CC_STAT_HEIGHT])
-            if not (min_area <= area <= max_area):
-                continue
-            if not (min_dim <= bw <= max_dim and min_dim <= bh <= max_dim):
-                continue
-            aspect = bw / float(max(1, bh))
-            if not (0.78 <= aspect <= 1.28):
-                continue
+        deduped: list[tuple[int, int, float, bool]] = []
+        if is_zombie_side:
+            # Scan unified y=805..960, x=60..1000 so 1-row, 2-row, and 5th-column hands are all covered.
+            # Hue capped at 173 + white-digit rejection prevents red health hearts from masquerading as Brain badges.
+            kw_bright = max(5, int(round(9 * w_scale)))
+            kw_dim = max(5, int(round(7 * w_scale)))
+            min_area = max(120, int(280 * scale))
+            max_area = max(600, int(1900 * scale))
+            min_bw = max(10, int(18 * w_scale))
+            max_bw = max(35, int(72 * w_scale))
+            min_bh = max(12, int(22 * w_scale))
+            max_bh = max(30, int(52 * w_scale))
 
-            cx_px = int(round(centroids[label_id][0])) + x_off
-            cy_px = int(round(centroids[label_id][1])) + y_off
-            bx = int(round((cx_px / max(1, w_full - 1)) * 1000))
-            by = int(round((cy_px / max(1, h_full - 1)) * 1000))
-            if not (812 <= by <= 942):
-                continue
+            band_crop = _crop_norm(bgr, 60, 805, 1000, 960)
+            if band_crop.size == 0:
+                return []
+            x_off, y_off, _, _ = _norm_box(w_full, h_full, 60, 805, 1000, 960)
+            hsv = cv2.cvtColor(band_crop, cv2.COLOR_BGR2HSV)
+            passes = (
+                (True, np.array([162, 112, 145], dtype=np.uint8), np.array([173, 255, 255], dtype=np.uint8), kw_bright),
+                (False, np.array([158, 90, 85], dtype=np.uint8), np.array([173, 255, 255], dtype=np.uint8), kw_dim),
+            )
+            raw_z_badges: list[tuple[int, int, float, bool]] = []
+            for is_bright_pass, lo, hi, kw in passes:
+                mask = cv2.inRange(hsv, lo, hi)
+                mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, kw), np.uint8))
+                num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+                for label_id in range(1, num_labels):
+                    area = int(stats[label_id, cv2.CC_STAT_AREA])
+                    bw = int(stats[label_id, cv2.CC_STAT_WIDTH])
+                    bh = int(stats[label_id, cv2.CC_STAT_HEIGHT])
+                    cx_px = int(round(centroids[label_id][0])) + x_off
+                    cy_px = int(round(centroids[label_id][1])) + y_off
+                    bx = int(round((cx_px / max(1, w_full - 1)) * 1000))
+                    by = int(round((cy_px / max(1, h_full - 1)) * 1000))
+                    eff_min_area = min_area if bx >= 935 else max(140, int(380 * scale))
+                    eff_min_bw = min_bw if bx >= 935 else max(12, int(26 * w_scale))
+                    if not (eff_min_area <= area <= max_area):
+                        continue
+                    if not (eff_min_bw <= bw <= max_bw and min_bh <= bh <= max_bh):
+                        continue
+                    aspect = bw / float(max(1, bh))
+                    if not (0.75 <= aspect <= 1.72):
+                        continue
+                    if not (812 <= by <= 933):
+                        continue
+                    # Ignore the lower rim of the End-Turn dial at (x>=865, y=846..876)
+                    if bx >= 865 and 846 <= by <= 876:
+                        continue
+                    center_crop = _crop_norm(bgr, bx - 14, by - 12, bx + 14, by + 12)
+                    if _hsv_fraction(center_crop, (0, 0, 200), (180, 55, 255)) > 0.12:
+                        continue
+                    lx, ly = int(stats[label_id, cv2.CC_STAT_LEFT]), int(stats[label_id, cv2.CC_STAT_TOP])
+                    sub_mask = mask[ly : ly + bh, lx : lx + bw]
+                    sub_v = hsv[ly : ly + bh, lx : lx + bw, 2]
+                    pink_v = sub_v[sub_mask > 0]
+                    if is_bright_pass and (pink_v.size == 0 or float(np.percentile(pink_v, 90)) < 195.0):
+                        continue
+                    badge_mean_v = float(np.mean(pink_v)) if pink_v.size > 0 else float(np.mean(sub_v))
+                    raw_z_badges.append((bx, by, badge_mean_v, is_bright_pass))
 
-            lx, ly = int(stats[label_id, cv2.CC_STAT_LEFT]), int(stats[label_id, cv2.CC_STAT_TOP])
-            badge_mean_v = float(np.mean(hsv[ly : ly + bh, lx : lx + bw, 2]))
-            raw_badges.append((bx, by, badge_mean_v))
+            for bx, by, br, is_bright in sorted(raw_z_badges, key=lambda c: (not c[3], c[1] // 40, c[0])):
+                if any(abs(bx - ex) < 60 and abs(by - ey) < 35 for ex, ey, _, _ in deduped):
+                    continue
+                deduped.append((bx, by, br, not is_bright))
+            deduped.sort(key=lambda c: (c[1] // 40, c[0]))
+        else:
+            hand_crop = _crop_norm(bgr, 80, 795, 940, 995)
+            if hand_crop.size == 0:
+                return []
+            x_off, y_off, _, _ = _norm_box(w_full, h_full, 80, 795, 940, 995)
+            hsv = cv2.cvtColor(hand_crop, cv2.COLOR_BGR2HSV)
+            badge_mask = cv2.inRange(hsv, np.array([15, 110, 105]), np.array([38, 255, 255]))
+            num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(badge_mask)
 
-        deduped: list[tuple[int, int, float]] = []
-        for bx, by, br in sorted(raw_badges, key=lambda c: (c[1] // 45, c[0])):
-            if any(abs(bx - ex) < 55 and abs(by - ey) < 35 for ex, ey, _ in deduped):
-                continue
-            deduped.append((bx, by, br))
+            min_area = max(140, int(580 * scale))
+            max_area = max(500, int(1250 * scale))
+            min_dim = max(12, int(31 * w_scale))
+            max_dim = max(30, int(48 * w_scale))
+
+            raw_badges: list[tuple[int, int, float]] = []
+            for label_id in range(1, num_labels):
+                area = int(stats[label_id, cv2.CC_STAT_AREA])
+                bw = int(stats[label_id, cv2.CC_STAT_WIDTH])
+                bh = int(stats[label_id, cv2.CC_STAT_HEIGHT])
+                if not (min_area <= area <= max_area):
+                    continue
+                if not (min_dim <= bw <= max_dim and min_dim <= bh <= max_dim):
+                    continue
+                aspect = bw / float(max(1, bh))
+                if not (0.78 <= aspect <= 1.28):
+                    continue
+
+                cx_px = int(round(centroids[label_id][0])) + x_off
+                cy_px = int(round(centroids[label_id][1])) + y_off
+                bx = int(round((cx_px / max(1, w_full - 1)) * 1000))
+                by = int(round((cy_px / max(1, h_full - 1)) * 1000))
+                if not (812 <= by <= 942):
+                    continue
+
+                lx, ly = int(stats[label_id, cv2.CC_STAT_LEFT]), int(stats[label_id, cv2.CC_STAT_TOP])
+                badge_mean_v = float(np.mean(hsv[ly : ly + bh, lx : lx + bw, 2]))
+                raw_badges.append((bx, by, badge_mean_v))
+
+            for bx, by, br in sorted(raw_badges, key=lambda c: (c[1] // 45, c[0])):
+                if any(abs(bx - ex) < 55 and abs(by - ey) < 35 for ex, ey, _, _ in deduped):
+                    continue
+                deduped.append((bx, by, br, False))
 
         cards: list[dict[str, Any]] = []
-        for idx, (bx, by, badge_mean_v) in enumerate(deduped):
+        playable_v_thresh = 145.0 if is_zombie_side else 132.0
+        for idx, (bx, by, badge_mean_v, require_cost_if_dim) in enumerate(deduped):
             card_cx = max(70, min(930, bx - 82))
             card_cy = max(820, min(950, by + 28))
 
@@ -643,7 +826,7 @@ class PerceptionEngine:
             is_unit = has_red
 
             art_crop = _crop_norm(bgr, max(0, bx - 175), by + 2, max(1, bx - 20), min(995, by + 62))
-            spec = self.art_cache.lookup(art_crop)
+            spec = self.art_cache.lookup(art_crop, side="zombies" if is_zombie_side else "plants")
 
             cards.append(
                 {
@@ -652,7 +835,8 @@ class PerceptionEngine:
                     "center_y": card_cy,
                     "badge_x": bx,
                     "badge_y": by,
-                    "is_playable": badge_mean_v >= 132.0,
+                    "is_playable": badge_mean_v >= playable_v_thresh,
+                    "require_cost_if_dim": require_cost_if_dim,
                     "is_unit": is_unit,
                     "has_green": has_green,
                     "spec": spec,
@@ -673,16 +857,26 @@ class PerceptionEngine:
             batch.append((_crop_norm(bgr, nx1, ny1, nx2, ny2), dark))
             return idx
 
-        sun_i = _queue(62, 720, 118, 768, True)
+        if obs.active_side == "zombies":
+            sun_i = _queue(68, 722, 114, 766, True)
+        else:
+            sun_i = _queue(62, 720, 118, 768, True)
         php_i = _queue(228, 720, 290, 766, False)
         ohp_i = _queue(720, 70, 785, 115, False)
         obr_i = _queue(882, 74, 948, 122, True)
 
         lane_specs: list[dict[str, Any]] = []
+        is_zombie = obs.active_side == "zombies"
         for idx, cx in enumerate(LANE_CENTERS_X):
-            z_det = self._detect_unit_slot_rois(bgr, cx, 185, 345)
-            f_det = self._detect_unit_slot_rois(bgr, cx, 380, 505)
-            b_det = self._detect_unit_slot_rois(bgr, cx, 495, 672)
+            if is_zombie:
+                # Top rows (185..355 and Team-Up front 350..485) are enemy Plants; bottom row (495..675) is friendly Zombie/Gravestone.
+                z_det = self._detect_unit_slot_rois(bgr, cx, 185, 355, allow_gravestone=False)
+                f_det = self._detect_unit_slot_rois(bgr, cx, 350, 485, allow_gravestone=False)
+                b_det = self._detect_unit_slot_rois(bgr, cx, 495, 675, allow_gravestone=True)
+            else:
+                z_det = self._detect_unit_slot_rois(bgr, cx, 185, 345, allow_gravestone=True)
+                f_det = self._detect_unit_slot_rois(bgr, cx, 380, 505, allow_gravestone=False)
+                b_det = self._detect_unit_slot_rois(bgr, cx, 495, 672, allow_gravestone=False)
 
             for det in (z_det, f_det, b_det):
                 if det is not None and not det.get("is_gravestone"):
@@ -694,7 +888,7 @@ class PerceptionEngine:
 
         hand_specs: list[dict[str, Any]] = []
         if scan_hand:
-            hand_specs = self._scan_hand_candidates(bgr, is_zombie_side=(obs.active_side == "zombies"))
+            hand_specs = self._scan_hand_candidates(bgr, is_zombie_side=is_zombie)
             for h_item in hand_specs:
                 h_item["cost_idx"] = _queue(*h_item["cost_roi"], True)
                 h_item["health_idx"] = _queue(*h_item["health_roi"], False) if h_item["health_roi"] else None
@@ -702,9 +896,49 @@ class PerceptionEngine:
 
         vals = self._read_digits_batch(batch)
 
-        obs.player_sun = vals[sun_i]
-        obs.player_hp = vals[php_i]
-        obs.opponent_hp = vals[ohp_i]
+        # Full OCR fallback for Brain/Sun and HP HUD numbers when text_rec misses single digits like '5' or '11'
+        def _hud_ocr_fallback(nx1: int, ny1: int, nx2: int, ny2: int, *, dark: bool) -> Optional[int]:
+            ocr = self._get_ocr()
+            if ocr is None:
+                return None
+            crop = _crop_norm(bgr, nx1, ny1, nx2, ny2)
+            if crop.size == 0:
+                return None
+            up = cv2.resize(crop, (max(1, crop.shape[1] * 3), max(1, crop.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
+            if dark:
+                # Try raw upscaled crop first (avoids binarization artifacts on dark-outlined Brains like '6').
+                raw_prep = cv2.copyMakeBorder(up, 20, 20, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                try:
+                    raw_res, _ = ocr(raw_prep)
+                    if raw_res:
+                        parsed_raw = _parse_int_from_text(str(raw_res[0][1]))
+                        if parsed_raw is not None:
+                            return parsed_raw
+                except Exception:
+                    pass
+                gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
+                _, bw = cv2.threshold(gray, 70, 255, cv2.THRESH_BINARY)
+                prep = cv2.copyMakeBorder(cv2.cvtColor(bw, cv2.COLOR_GRAY2BGR), 20, 20, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            else:
+                hsv_u = cv2.cvtColor(up, cv2.COLOR_BGR2HSV)
+                mask = cv2.inRange(hsv_u, np.array([0, 0, 205]), np.array([180, 55, 255]))
+                bw_inv = cv2.cvtColor(cv2.bitwise_not(mask), cv2.COLOR_GRAY2BGR)
+                prep = cv2.copyMakeBorder(bw_inv, 20, 20, 50, 50, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            try:
+                res, _ = ocr(prep)
+                if res:
+                    return _parse_int_from_text(str(res[0][1]))
+            except Exception:
+                pass
+            return None
+
+        if is_zombie:
+            hud_sun = _hud_ocr_fallback(62, 718, 120, 770, dark=True)
+            obs.player_sun = hud_sun if hud_sun is not None else vals[sun_i]
+        else:
+            obs.player_sun = vals[sun_i] if vals[sun_i] is not None else _hud_ocr_fallback(62, 720, 118, 768, dark=True)
+        obs.player_hp = vals[php_i] if vals[php_i] is not None else _hud_ocr_fallback(228, 720, 290, 766, dark=False)
+        obs.opponent_hp = vals[ohp_i] if vals[ohp_i] is not None else _hud_ocr_fallback(720, 70, 785, 115, dark=False)
         obs.opponent_brains = vals[obr_i]
 
         def _build_unit(det: Optional[dict[str, Any]]) -> Optional[UnitObservation]:
@@ -712,8 +946,33 @@ class PerceptionEngine:
                 return None
             if det.get("is_gravestone"):
                 return UnitObservation(attack=2, health=3, is_gravestone=True)
-            health = vals[det["health_idx"]] or 1
+            ocr_health = vals[det["health_idx"]]
+            if det.get("require_ocr_health") and ocr_health is None:
+                return None
+            health = ocr_health or 1
             ocr_atk = vals[det["attack_idx"]] if det["attack_idx"] is not None else None
+            if ocr_atk is None and not det["is_wall"] and det.get("attack_roi") is not None:
+                ocr = self._get_ocr()
+                if ocr is not None:
+                    ac = _crop_norm(bgr, *det["attack_roi"])
+                    if ac.size > 0:
+                        up_a = cv2.resize(ac, (max(1, ac.shape[1] * 3), max(1, ac.shape[0] * 3)), interpolation=cv2.INTER_CUBIC)
+                        pad_a = cv2.copyMakeBorder(up_a, 16, 16, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                        try:
+                            a_res, _ = ocr(pad_a)
+                            if a_res:
+                                crop_h = max(1, up_a.shape[0])
+                                best_val: Optional[int] = None
+                                for box_pts, txt, _sc in a_res:
+                                    ys = [pt[1] for pt in box_pts]
+                                    if (max(ys) - min(ys)) < crop_h * 0.35:
+                                        continue
+                                    parsed_a = _parse_int_from_text(str(txt))
+                                    if parsed_a is not None and 0 <= parsed_a <= 30:
+                                        best_val = parsed_a
+                                ocr_atk = best_val
+                        except Exception:
+                            pass
             is_wall = bool(det["is_wall"]) and ocr_atk is None
             atk = 0 if is_wall else (ocr_atk if ocr_atk is not None else 1)
             return UnitObservation(
@@ -722,28 +981,52 @@ class PerceptionEngine:
                 frozen=bool(det["frozen"]),
                 is_gravestone=False,
                 is_wall=is_wall,
+                deadly=bool(det.get("deadly", False)),
             )
 
         lanes: list[LaneObservation] = []
         for ls in lane_specs:
-            zombie = _build_unit(ls["z"])
-            plants: list[UnitObservation] = []
-            front = _build_unit(ls["f"])
-            back = _build_unit(ls["b"])
-            if front is not None:
-                plants.append(front)
-            if back is not None:
-                if front is None or abs(front.health - back.health) > 0 or back.attack != front.attack:
-                    plants.append(back)
+            if is_zombie:
+                enemy_back = _build_unit(ls["z"])
+                enemy_front = _build_unit(ls["f"])
+                if enemy_back is not None and enemy_front is not None:
+                    # Avoid double-counting the same Plant if its heart sat near the 350..355 seam
+                    if abs(enemy_back.health - enemy_front.health) == 0 and enemy_back.attack == enemy_front.attack:
+                        zombie = enemy_back
+                    else:
+                        zombie = UnitObservation(
+                            attack=enemy_back.attack + enemy_front.attack,
+                            health=enemy_back.health + enemy_front.health,
+                            frozen=enemy_back.frozen and enemy_front.frozen,
+                            is_wall=enemy_back.is_wall and enemy_front.is_wall,
+                        )
+                else:
+                    zombie = enemy_back or enemy_front
+                friendly_z = _build_unit(ls["b"])
+                plants = [friendly_z] if friendly_z is not None else []
+            else:
+                zombie = _build_unit(ls["z"])
+                plants = []
+                front = _build_unit(ls["f"])
+                back = _build_unit(ls["b"])
+                if front is not None:
+                    plants.append(front)
+                if back is not None:
+                    if front is None or abs(front.health - back.health) > 0 or back.attack != front.attack:
+                        plants.append(back)
             lanes.append(LaneObservation(lane_index=ls["idx"], zombie=zombie, plants=plants))
         obs.lanes = lanes
 
         hand: list[HandCardObservation] = []
         for h_item in hand_specs:
-            cost = vals[h_item["cost_idx"]]
-            if cost is None:
-                cost = 1
+            raw_cost = vals[h_item["cost_idx"]]
             playable = bool(h_item["is_playable"])
+            spec = h_item["spec"]
+            if is_zombie and raw_cost is None and spec is None and not h_item["is_unit"]:
+                continue
+            if h_item.get("require_cost_if_dim") and not playable and raw_cost is None:
+                continue
+            cost = raw_cost if raw_cost is not None else (spec.cost if spec is not None else 1)
             if obs.player_sun is not None and cost > obs.player_sun:
                 playable = False
             atk = (
@@ -754,7 +1037,7 @@ class PerceptionEngine:
             hp = (vals[h_item["health_idx"]] or 1) if h_item["health_idx"] is not None else 0
             hand.append(
                 HandCardObservation(
-                    index=h_item["index"],
+                    index=len(hand),
                     center_x=h_item["center_x"],
                     center_y=h_item["center_y"],
                     badge_x=h_item["badge_x"],
@@ -764,7 +1047,7 @@ class PerceptionEngine:
                     is_unit_card=h_item["is_unit"],
                     attack=atk,
                     health=hp,
-                    spec=h_item["spec"],
+                    spec=spec,
                     art_crop_bgr=h_item["art_crop_bgr"],
                 )
             )
@@ -850,13 +1133,19 @@ class PerceptionEngine:
             fallback_attack=fallback_attack,
             fallback_health=fallback_health,
             is_unit_hint=is_unit_hint,
+            side=self.preferred_side if self.preferred_side in ("plants", "zombies") else None,
         )
 
     def _find_corner_close_icon(self, bgr: np.ndarray) -> Optional[tuple[int, int]]:
-        """Detect an icon-only X / close button in the 4 screen corners (for ads/popups)."""
+        """Detect an icon-only X / >> close button near screen corners and return its bright-pixel centroid."""
+        h_full, w_full = bgr.shape[:2]
         corners = (
-            (920, 20, 995, 110),  # Top-right (most common ad X)
-            (5, 20, 80, 110),     # Top-left
+            (920, 20, 995, 110),   # Top-right (most common ad X / >>)
+            (5, 20, 80, 110),      # Top-left
+            (850, 20, 930, 110),   # Inset top-right
+            (70, 20, 150, 110),    # Inset top-left
+            (910, 90, 995, 180),   # Upper-right lowered X
+            (5, 90, 90, 180),      # Upper-left lowered X
         )
         for nx1, ny1, nx2, ny2 in corners:
             crop = _crop_norm(bgr, nx1, ny1, nx2, ny2)
@@ -865,8 +1154,15 @@ class PerceptionEngine:
             gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
             edges = cv2.Canny(gray, 80, 200)
             edge_ratio = float(np.count_nonzero(edges)) / float(edges.size)
-            bright_ratio = float(np.count_nonzero(gray >= 215)) / float(gray.size)
+            bright_mask = gray >= 215
+            bright_ratio = float(np.count_nonzero(bright_mask)) / float(gray.size)
             if 0.03 <= edge_ratio <= 0.35 and 0.02 <= bright_ratio <= 0.45:
+                ys_b, xs_b = np.where(bright_mask)
+                if len(xs_b) >= 8:
+                    x_off, y_off, _, _ = _norm_box(w_full, h_full, nx1, ny1, nx2, ny2)
+                    cx = int(round(((float(np.mean(xs_b)) + x_off) / max(1, w_full - 1)) * 1000))
+                    cy = int(round(((float(np.mean(ys_b)) + y_off) / max(1, h_full - 1)) * 1000))
+                    return (cx, cy)
                 return ((nx1 + nx2) // 2, (ny1 + ny2) // 2)
         return None
 
@@ -882,10 +1178,17 @@ class PerceptionEngine:
             close_pos = self._find_corner_close_icon(bgr)
             if close_pos is not None:
                 buttons["ad_close"] = close_pos
+            boxes = self._run_ocr(bgr)
+            buttons.update({k: v for k, v in self._extract_buttons(boxes).items() if k not in buttons})
+            for b in boxes:
+                t = b.text.strip().lower()
+                if t in ("x", "×", "✕", "✖", "[x]", "(x)", ">>", "»"):
+                    buttons.setdefault("ad_close", (b.nx, b.ny))
             return GameObservation(
                 screen=ScreenKind.AD_OR_POPUP,
                 width=w,
                 height=h,
+                ocr_boxes=boxes,
                 action_buttons=buttons,
             )
 

@@ -591,8 +591,10 @@ class AdbDeviceController(DeviceController):
         if self._ensure_touch_helper_pushed():
             cmd = f"CLASSPATH=/data/local/tmp/pvzh_touch.jar app_process /system/bin PvzhTouch hold {px} {py} {max(100, int(duration_ms))}"
             proc = self._run_adb(["shell", cmd], timeout=12.0, check=False)
-            if proc.returncode == 0 and "Exception" not in f"{proc.stdout}{proc.stderr}":
+            combined = f"{proc.stdout or ''}{proc.stderr or ''}"
+            if proc.returncode == 0 and "Exception" not in combined and "Aborted" not in combined:
                 return
+            self._touch_helper_ready = False
         if self.touch_device is not None:
             script = self.touch_device.build_hold_shell_script(px, py, duration_ms=duration_ms)
             proc = self._run_adb(["shell", script], timeout=12.0, check=False)
@@ -623,9 +625,11 @@ class AdbDeviceController(DeviceController):
         if self._ensure_touch_helper_pushed():
             cmd = f"CLASSPATH=/data/local/tmp/pvzh_touch.jar app_process /system/bin PvzhTouch drag {sx} {sy} {ex} {ey} {dur}"
             proc = self._run_adb(["shell", cmd], timeout=15.0, check=False)
-            if proc.returncode == 0 and "Exception" not in f"{proc.stdout}{proc.stderr}":
+            combined = f"{proc.stdout or ''}{proc.stderr or ''}"
+            if proc.returncode == 0 and "Exception" not in combined and "Aborted" not in combined:
                 return
-            logger.warning("PvzhTouch drag failed (%s %s); falling back.", proc.stdout, proc.stderr)
+            self._touch_helper_ready = False
+            logger.warning("PvzhTouch drag failed (%s %s); disabling helper and falling back.", proc.stdout, proc.stderr)
 
         if self.touch_device is not None:
             script = self.touch_device.build_drag_shell_script(

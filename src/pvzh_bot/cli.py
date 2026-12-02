@@ -563,6 +563,8 @@ def local(
     side: PreferredSide = typer.Option("plants", "--side", help="Preferred faction: plants, zombies, or auto."),
     deck: Optional[str] = typer.Option(None, "--deck", help="Optional deck name substring to verify/select (e.g. PMC)."),
     max_steps: int = typer.Option(0, "--max-steps", help="Stop after N steps (0 = unlimited)."),
+    max_matches: int = typer.Option(0, "--max-matches", "-n", help="Stop after N matches (0 = unlimited)."),
+    win_streak: int = typer.Option(0, "--win-streak", help="Stop after N consecutive wins (0 = unlimited)."),
     dry_run: Optional[bool] = typer.Option(
         None, "--dry-run/--live", help="Observe and log without sending taps/drags."
     ),
@@ -586,8 +588,10 @@ def local(
         console=console,
         preferred_side=side,
         target_deck=deck,
+        target_win_streak=win_streak,
+        max_matches=max_matches,
     )
-    bot.run(max_steps=max_steps)
+    bot.run(max_steps=max_steps, target_win_streak=win_streak, max_matches=max_matches)
 
 
 @app.command()
